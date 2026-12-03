@@ -404,8 +404,8 @@ def build(product_dim, characteristics, output):
     ws.auto_filter.ref = f"{get_column_letter(START_COL)}{START_ROW + 1}:{get_column_letter(last_col)}{last_row}"
     for j in range(n_cols):
         ws.column_dimensions[get_column_letter(START_COL + j)].width = 22
-    ws.column_dimensions[get_column_letter(START_COL + p_header.index("PRDC_LNG_DSC"))].width = 60 \
-        if "PRDC_LNG_DSC" in p_header else 22
+    if "PRDC_LNG_DSC" in p_header:
+        ws.column_dimensions[get_column_letter(START_COL + p_header.index("PRDC_LNG_DSC"))].width = 60
 
     # ---- Characteristics (drop-in)
     wc = wb.create_sheet("Characteristics")

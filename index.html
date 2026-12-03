@@ -28,15 +28,24 @@
   #drop:hover, #drop.over { border-color: var(--accent); background: #f1f8f4; }
   #drop strong { display: block; font-size: 17px; margin-bottom: 4px; }
   #drop span { color: var(--muted); font-size: 14px; }
-  ul.files { list-style: none; padding: 0; margin: 16px 0 0; }
-  ul.files li {
-    display: flex; justify-content: space-between; gap: 12px;
-    padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px;
+  ul.jobs { list-style: none; padding: 0; margin: 16px 0 0; }
+  ul.jobs li {
+    display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
+    padding: 10px 0; border-top: 1px solid var(--line); font-size: 14px;
   }
-  ul.files li:first-child { border-top: 0; }
-  .tag { color: var(--muted); white-space: nowrap; }
+  ul.jobs li:first-child { border-top: 0; }
+  ul.jobs .names { min-width: 0; overflow-wrap: anywhere; }
+  ul.jobs .from { color: var(--muted); font-size: 13px; }
+  ul.jobs .side { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  ul.jobs .empty { color: var(--muted); font-style: italic; }
   .ok { color: var(--accent); }
-  .missing { color: var(--muted); font-style: italic; }
+  .missing { color: var(--error); }
+  .remove {
+    background: none; color: var(--muted); padding: 0 6px; font-size: 18px; line-height: 1; font-weight: 400;
+  }
+  .remove:hover:not(:disabled) { background: none; color: var(--error); }
+  button.secondary { background: none; color: var(--muted); border: 1px solid var(--line); padding: 11px 16px; }
+  button.secondary:hover:not(:disabled) { background: var(--bg); }
   button, a.button {
     display: inline-block; font: inherit; font-weight: 600; border: 0; border-radius: 8px;
     padding: 12px 20px; background: var(--accent); color: #fff; cursor: pointer; text-decoration: none;
@@ -68,26 +77,25 @@
     Excel workbook with the Hierarchy pivots.</p>
 
   <section class="card">
-    <div id="drop" tabindex="0" role="button" aria-label="Choose the two files, or one zip file with both">
-      <strong>Drop both files here, or one .zip with both inside</strong>
-      <span>or click to choose them (the product_dim and characteristics .txt / .csv files)</span>
+    <div id="drop" tabindex="0" role="button" aria-label="Choose files: the two files, or zip files">
+      <strong>Drop the files here</strong>
+      <span>the product_dim and characteristics .txt / .csv files, or one or more .zip files with both
+        inside. Several zips give one download with an Excel file for each.</span>
     </div>
     <input id="picker" type="file" multiple accept=".txt,.csv,.zip,text/plain,application/zip" hidden>
 
-    <ul class="files">
-      <li><span>Product file (product_dim)</span><span id="f-product" class="missing">not chosen</span></li>
-      <li><span>Characteristics file</span><span id="f-chars" class="missing">not chosen</span></li>
-    </ul>
+    <ul class="jobs" id="jobs"></ul>
 
     <div class="actions">
       <button id="build" disabled>Build Excel file</button>
+      <button id="clear" class="secondary" hidden>Clear</button>
       <span id="status">Loading…</span>
     </div>
   </section>
 
   <section class="card" id="result">
     <pre id="summary"></pre>
-    <a id="download" class="button" href="#">Download Excel file</a>
+    <a id="download" class="button" href="#">Download</a>
   </section>
 
   <section class="card" id="diag">
@@ -103,7 +111,8 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const WHEELS = ["et_xmlfile-2.0.0-py3-none-any.whl", "openpyxl-3.1.5-py2.py3-none-any.whl"];
-const files = { product: null, chars: null };
+// Every usable file found so far: { file, kind: "product" | "chars", source: zip name or "", key }.
+let entries = [];
 let pyodide = null;
 let downloadUrl = null;
 
@@ -112,24 +121,102 @@ function setStatus(text, isError = false) {
   $("status").classList.toggle("error", isError);
 }
 
-function refresh() {
-  for (const [key, el] of [["product", "f-product"], ["chars", "f-chars"]]) {
-    const f = files[key];
-    $(el).textContent = f ? f.name : "not chosen";
-    $(el).className = f ? "ok" : "missing";
-  }
-  const ready = pyodide && files.product && files.chars;
-  $("build").disabled = !ready;
-  if (pyodide && !ready) setStatus("Choose the two files to continue.");
-  if (ready) setStatus("Ready.");
-}
-
 // Work out which file is which from its first line, not its name.
 function kindOf(firstLine) {
-  const line = firstLine.replace(/^\uFEFF/, "").toLowerCase();
+  const line = firstLine.replace(/^﻿/, "").toLowerCase();
   if (line.startsWith("column_name")) return "chars";
   if (line.includes("product_id") && line.includes("hierarchy_level")) return "product";
   return null;
+}
+
+// "NIQ_GB_product_dim_2742656.txt" and "NIQ_GB_characteristics_ref_2742656.txt" share the key
+// "niq_gb_2742656", which is how loose files (and files inside one zip) are paired up.
+function nameKey(name) {
+  return name.toLowerCase().replace(/\.[^.]*$/, "")
+    .replace(/product_dim|characteristics_ref|characteristics/g, "")
+    .replace(/[\s_.-]+/g, "_").replace(/^_|_$/g, "");
+}
+
+// Group the files into jobs: one per zip, or per pair of matching names.
+function computeJobs() {
+  const groups = new Map();
+  for (const e of entries) {
+    const id = e.source + "|" + e.key;
+    if (!groups.has(id)) groups.set(id, { source: e.source, product: null, chars: null });
+    groups.get(id)[e.kind] = e;
+  }
+  let jobs = [...groups.values()];
+  // A lone product file and a lone characteristics file whose names don't match still belong
+  // together: first within the same zip (or among the loose files), then across everything.
+  const pairUp = (list) => {
+    const p = list.filter((j) => j.product && !j.chars), c = list.filter((j) => j.chars && !j.product);
+    if (p.length === 1 && c.length === 1) {
+      p[0].chars = c[0].chars;
+      if (p[0].source !== c[0].chars.source) p[0].source = [p[0].source, c[0].chars.source].filter(Boolean).join(" + ");
+      jobs = jobs.filter((j) => j !== c[0]);
+    }
+  };
+  for (const src of new Set(jobs.map((j) => j.source))) pairUp(jobs.filter((j) => j.source === src));
+  pairUp(jobs);
+  return jobs.map((j) => ({ ...j, complete: !!(j.product && j.chars) }));
+}
+
+function refresh() {
+  const jobs = computeJobs();
+  const list = $("jobs");
+  list.replaceChildren();
+  if (!jobs.length) {
+    const li = document.createElement("li");
+    li.innerHTML = '<span class="empty">No files chosen yet</span>';
+    list.append(li);
+  }
+  for (const job of jobs) {
+    const li = document.createElement("li");
+    const names = document.createElement("div");
+    names.className = "names";
+    for (const kind of ["product", "chars"]) {
+      const d = document.createElement("div");
+      d.textContent = job[kind] ? job[kind].file.name
+        : (kind === "product" ? "product_dim file missing" : "characteristics file missing");
+      if (!job[kind]) d.className = "missing";
+      names.append(d);
+    }
+    if (job.source) {
+      const d = document.createElement("div");
+      d.className = "from";
+      d.textContent = "from " + job.source;
+      names.append(d);
+    }
+    const side = document.createElement("div");
+    side.className = "side";
+    const tag = document.createElement("span");
+    tag.textContent = job.complete ? "ready" : "incomplete";
+    tag.className = job.complete ? "ok" : "missing";
+    const rm = document.createElement("button");
+    rm.className = "remove";
+    rm.title = "Remove";
+    rm.setAttribute("aria-label", "Remove " + (job.product || job.chars).file.name);
+    rm.textContent = "×";
+    rm.onclick = () => {
+      entries = entries.filter((e) => e !== job.product && e !== job.chars);
+      $("result").style.display = "none";
+      refresh();
+    };
+    side.append(tag, rm);
+    li.append(names, side);
+    list.append(li);
+  }
+
+  const n = jobs.filter((j) => j.complete).length;
+  const incomplete = jobs.length - n;
+  $("build").textContent = n > 1 ? `Build ${n} Excel files` : "Build Excel file";
+  $("build").disabled = !(pyodide && n);
+  $("clear").hidden = !entries.length;
+  if (!pyodide) return;
+  if (!jobs.length) setStatus("Choose the files to continue.");
+  else if (!n) setStatus("Each set needs both a product_dim and a characteristics file.");
+  else if (incomplete) setStatus(`${incomplete} incomplete set${incomplete > 1 ? "s" : ""} will be skipped.`);
+  else setStatus("Ready.");
 }
 
 async function isZip(file) {
@@ -140,12 +227,12 @@ async function isZip(file) {
 // Pull the product_dim and characteristics files out of a zip. Only the first line of each
 // member is read to decide, so a big fact file in the same zip costs nothing.
 async function filesFromZip(zipFile) {
-  setStatus(`Opening ${zipFile.name}…`);
   await ready;
   if (!pyodide) throw new Error("the builder did not load, so the zip can't be opened");
   pyodide.FS.mkdirTree("/zip");
   pyodide.FS.writeFile("/zip/in.zip", new Uint8Array(await zipFile.arrayBuffer()));
-  const members = JSON.parse(pyodide.runPython(`
+  try {
+    const members = JSON.parse(pyodide.runPython(`
 import json, zipfile
 out = []
 try:
@@ -164,56 +251,61 @@ except zipfile.BadZipFile as e:
     result = {"ok": False, "error": "the zip file is damaged (" + str(e) + ")"}
 json.dumps(result)
 `));
-  if (!members.ok) throw new Error(members.error);
+    if (!members.ok) throw new Error(members.error);
+    const chosen = members.members.map((m) => ({ ...m, kind: kindOf(m.first) })).filter((m) => m.kind);
+    if (!chosen.length) throw new Error("it doesn't contain a product_dim or characteristics file");
 
-  // If several members look alike, prefer the one whose name says what it is.
-  const pick = (kind, hint) => {
-    const found = members.members.filter((m) => kindOf(m.first) === kind);
-    return found.find((m) => m.name.toLowerCase().includes(hint)) || found[0];
-  };
-  const chosen = [pick("product", "product_dim"), pick("chars", "characteristics")].filter(Boolean);
-  if (!chosen.length) throw new Error("it doesn't contain a product_dim or characteristics file");
-
-  pyodide.globals.set("wanted", pyodide.toPy(chosen.map((m) => m.path)));
-  pyodide.runPython(`
+    pyodide.globals.set("wanted", pyodide.toPy(chosen.map((m) => m.path)));
+    pyodide.runPython(`
 import zipfile
 with zipfile.ZipFile("/zip/in.zip") as z:
     for i, path in enumerate(wanted):
         with open(f"/zip/out{i}", "wb") as f:
             f.write(z.read(path))
 `);
-  const extracted = chosen.map((m, i) => new File([pyodide.FS.readFile(`/zip/out${i}`)], m.name));
-  for (const f of pyodide.FS.readdir("/zip")) if (f !== "." && f !== "..") pyodide.FS.unlink("/zip/" + f);
-  return extracted;
+    return chosen.map((m, i) => ({
+      file: new File([pyodide.FS.readFile(`/zip/out${i}`)], m.name), kind: m.kind,
+    }));
+  } finally {
+    for (const f of pyodide.FS.readdir("/zip")) if (f !== "." && f !== "..") pyodide.FS.unlink("/zip/" + f);
+  }
 }
 
 async function addFiles(list) {
-  const incoming = [];
+  const problems = [];
+  const add = (file, kind, source) => {
+    const key = nameKey(file.name);
+    // Adding the same file (or the same zip) again replaces it instead of duplicating it.
+    entries = entries.filter((e) => !(e.source === source && e.key === key && e.kind === kind));
+    entries.push({ file, kind, source, key });
+  };
   for (const file of list) {
-    if (await isZip(file)) {
-      try {
-        incoming.push(...await filesFromZip(file));
-      } catch (err) {
-        console.error(err);
-        refresh();
-        return setStatus(`Couldn't use "${file.name}": ${err.message || err}.`, true);
+    try {
+      if (await isZip(file)) {
+        setStatus(`Opening ${file.name}…`);
+        for (const m of await filesFromZip(file)) add(m.file, m.kind, file.name);
+      } else {
+        const kind = kindOf((await file.slice(0, 4096).text()).split(/\r?\n/)[0]);
+        if (!kind) throw new Error("it doesn't look like a product_dim or characteristics file");
+        add(file, kind, "");
       }
-    } else {
-      incoming.push(file);
+    } catch (err) {
+      console.error(err);
+      problems.push(`"${file.name}": ${err.message || err}`);
     }
-  }
-  for (const file of incoming) {
-    const kind = kindOf((await file.slice(0, 4096).text()).split(/\r?\n/)[0]);
-    if (!kind) {
-      refresh();
-      return setStatus(`"${file.name}" doesn't look like a product_dim or characteristics file.`, true);
-    }
-    files[kind] = file;
   }
   $("result").style.display = "none";
   refresh();
+  if (problems.length)
+    setStatus(`Couldn't use ${problems.length > 1 ? problems.length + " files" : "a file"} — ` +
+              problems.join("; ") + ".", true);
 }
 
+$("clear").addEventListener("click", () => {
+  entries = [];
+  $("result").style.display = "none";
+  refresh();
+});
 $("drop").addEventListener("click", () => $("picker").click());
 $("drop").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") $("picker").click(); });
 $("picker").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
@@ -321,29 +413,83 @@ json.dumps(out)
   return out;
 }
 
+// Put several workbooks (and a list of failures, if any) into one zip.
+function zipOutputs(outputs, failures) {
+  const FS = pyodide.FS;
+  FS.mkdirTree("/batch");
+  outputs.forEach((o, i) => FS.writeFile(`/batch/${i}`, o.bytes));
+  pyodide.globals.set("names", pyodide.toPy(outputs.map((o) => o.name)));
+  pyodide.globals.set("failures", pyodide.toPy(failures));
+  pyodide.runPython(`
+import zipfile
+with zipfile.ZipFile("/batch/out.zip", "w", zipfile.ZIP_DEFLATED) as z:
+    for i, name in enumerate(names):
+        z.write(f"/batch/{i}", name)
+    if failures:
+        z.writestr("NOT BUILT.txt", "These could not be built:\\r\\n\\r\\n" + "\\r\\n".join(failures) + "\\r\\n")
+`);
+  const bytes = FS.readFile("/batch/out.zip");
+  for (const f of FS.readdir("/batch")) if (f !== "." && f !== "..") FS.unlink("/batch/" + f);
+  return bytes;
+}
+
+function offerDownload(bytes, name, type) {
+  if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+  downloadUrl = URL.createObjectURL(new Blob([bytes], { type }));
+  $("download").href = downloadUrl;
+  $("download").download = name;
+  $("download").textContent = "Download " + name;
+}
+
 $("build").addEventListener("click", async () => {
-  $("build").disabled = true;
+  const jobs = computeJobs().filter((j) => j.complete);
+  $("build").disabled = $("clear").disabled = true;
   $("result").style.display = "none";
-  setStatus("Building…");
-  await new Promise((r) => setTimeout(r, 30)); // let the status repaint
+  const outputs = [], failures = [], lines = [], used = new Set();
   try {
-    const out = await buildWorkbook(files.product, files.chars);
-    if (!out.ok) return setStatus(out.error, true);
-    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
-    downloadUrl = URL.createObjectURL(new Blob([out.bytes], {
-      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    }));
-    $("download").href = downloadUrl;
-    $("download").download = out.name;
-    $("download").textContent = "Download " + out.name;
-    $("summary").textContent = out.lines.join("\n");
+    for (const [i, job] of jobs.entries()) {
+      const label = job.product.file.name;
+      setStatus(jobs.length > 1 ? `Building ${i + 1} of ${jobs.length}…` : "Building…");
+      await new Promise((r) => setTimeout(r, 30)); // let the status repaint
+      try {
+        const out = await buildWorkbook(job.product.file, job.chars.file);
+        if (!out.ok) throw new Error(out.error);
+        // Two sets with the same file names would overwrite each other inside the zip.
+        let name = out.name;
+        for (let k = 2; used.has(name.toLowerCase()); k++) name = out.name.replace(/\.xlsx$/, ` (${k}).xlsx`);
+        used.add(name.toLowerCase());
+        outputs.push({ name, bytes: out.bytes, lines: out.lines });
+        lines.push(jobs.length > 1 ? `✓ ${name}  —  ${out.lines[out.lines.length - 1]}` : out.lines.join("\n"));
+      } catch (err) {
+        console.error(err);
+        const msg = (err.message || String(err)).split("\n").filter(Boolean).slice(-1)[0];
+        failures.push(`${label}${job.source ? " (from " + job.source + ")" : ""}: ${msg}`);
+        lines.push(`✗ ${label}  —  ${msg}`);
+      }
+    }
+
+    if (!outputs.length) {
+      setStatus(jobs.length > 1 ? "None of the files could be built:" : failures[0].split(": ").slice(1).join(": "), true);
+      if (jobs.length > 1) { $("summary").textContent = lines.join("\n"); $("download").hidden = true; $("result").style.display = "block"; }
+      return;
+    }
+    $("download").hidden = false;
+    if (jobs.length === 1) {
+      offerDownload(outputs[0].bytes, outputs[0].name,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    } else {
+      const stamp = new Date().toISOString().slice(0, 16).replace("T", "_").replace(":", "");
+      offerDownload(zipOutputs(outputs, failures), `hierarchy_workbooks_${stamp}.zip`, "application/zip");
+    }
+    $("summary").textContent = lines.join("\n");
     $("result").style.display = "block";
-    setStatus("Done.");
+    setStatus(failures.length ? `Done, but ${failures.length} of ${jobs.length} could not be built.` : "Done.",
+              failures.length > 0);
   } catch (err) {
     console.error(err);
     setStatus("Something went wrong: " + (err.message || err).toString().split("\n").slice(-2).join(" "), true);
   } finally {
-    $("build").disabled = false;
+    $("build").disabled = $("clear").disabled = false;
   }
 });
 
