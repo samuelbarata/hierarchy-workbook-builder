@@ -68,11 +68,11 @@
     Excel workbook with the Hierarchy pivots.</p>
 
   <section class="card">
-    <div id="drop" tabindex="0" role="button" aria-label="Choose the two files">
-      <strong>Drop both files here</strong>
+    <div id="drop" tabindex="0" role="button" aria-label="Choose the two files, or one zip file with both">
+      <strong>Drop both files here, or one .zip with both inside</strong>
       <span>or click to choose them (the product_dim and characteristics .txt / .csv files)</span>
     </div>
-    <input id="picker" type="file" multiple accept=".txt,.csv,text/plain" hidden>
+    <input id="picker" type="file" multiple accept=".txt,.csv,.zip,text/plain,application/zip" hidden>
 
     <ul class="files">
       <li><span>Product file (product_dim)</span><span id="f-product" class="missing">not chosen</span></li>
@@ -125,15 +125,90 @@ function refresh() {
 }
 
 // Work out which file is which from its first line, not its name.
+function kindOf(firstLine) {
+  const line = firstLine.replace(/^\uFEFF/, "").toLowerCase();
+  if (line.startsWith("column_name")) return "chars";
+  if (line.includes("product_id") && line.includes("hierarchy_level")) return "product";
+  return null;
+}
+
+async function isZip(file) {
+  const sig = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+  return sig[0] === 0x50 && sig[1] === 0x4b && sig[2] === 0x03 && sig[3] === 0x04; // "PK\3\4"
+}
+
+// Pull the product_dim and characteristics files out of a zip. Only the first line of each
+// member is read to decide, so a big fact file in the same zip costs nothing.
+async function filesFromZip(zipFile) {
+  setStatus(`Opening ${zipFile.name}…`);
+  await ready;
+  if (!pyodide) throw new Error("the builder did not load, so the zip can't be opened");
+  pyodide.FS.mkdirTree("/zip");
+  pyodide.FS.writeFile("/zip/in.zip", new Uint8Array(await zipFile.arrayBuffer()));
+  const members = JSON.parse(pyodide.runPython(`
+import json, zipfile
+out = []
+try:
+    with zipfile.ZipFile("/zip/in.zip") as z:
+        for info in z.infolist():
+            base = info.filename.rsplit("/", 1)[-1]
+            if info.is_dir() or not base or base.startswith(".") or info.filename.startswith("__MACOSX/"):
+                continue
+            with z.open(info) as f:
+                head = f.read(4096).decode("utf-8-sig", "replace").splitlines()
+            out.append({"path": info.filename, "name": base, "first": head[0] if head else ""})
+    result = {"ok": True, "members": out}
+except RuntimeError as e:  # e.g. password-protected
+    result = {"ok": False, "error": "the zip is password-protected" if "encrypt" in str(e).lower() else str(e)}
+except zipfile.BadZipFile as e:
+    result = {"ok": False, "error": "the zip file is damaged (" + str(e) + ")"}
+json.dumps(result)
+`));
+  if (!members.ok) throw new Error(members.error);
+
+  // If several members look alike, prefer the one whose name says what it is.
+  const pick = (kind, hint) => {
+    const found = members.members.filter((m) => kindOf(m.first) === kind);
+    return found.find((m) => m.name.toLowerCase().includes(hint)) || found[0];
+  };
+  const chosen = [pick("product", "product_dim"), pick("chars", "characteristics")].filter(Boolean);
+  if (!chosen.length) throw new Error("it doesn't contain a product_dim or characteristics file");
+
+  pyodide.globals.set("wanted", pyodide.toPy(chosen.map((m) => m.path)));
+  pyodide.runPython(`
+import zipfile
+with zipfile.ZipFile("/zip/in.zip") as z:
+    for i, path in enumerate(wanted):
+        with open(f"/zip/out{i}", "wb") as f:
+            f.write(z.read(path))
+`);
+  const extracted = chosen.map((m, i) => new File([pyodide.FS.readFile(`/zip/out${i}`)], m.name));
+  for (const f of pyodide.FS.readdir("/zip")) if (f !== "." && f !== "..") pyodide.FS.unlink("/zip/" + f);
+  return extracted;
+}
+
 async function addFiles(list) {
+  const incoming = [];
   for (const file of list) {
-    const firstLine = (await file.slice(0, 4096).text()).split(/\r?\n/)[0].toLowerCase();
-    if (firstLine.startsWith("column_name")) files.chars = file;
-    else if (firstLine.includes("product_id")) files.product = file;
-    else {
+    if (await isZip(file)) {
+      try {
+        incoming.push(...await filesFromZip(file));
+      } catch (err) {
+        console.error(err);
+        refresh();
+        return setStatus(`Couldn't use "${file.name}": ${err.message || err}.`, true);
+      }
+    } else {
+      incoming.push(file);
+    }
+  }
+  for (const file of incoming) {
+    const kind = kindOf((await file.slice(0, 4096).text()).split(/\r?\n/)[0]);
+    if (!kind) {
       refresh();
       return setStatus(`"${file.name}" doesn't look like a product_dim or characteristics file.`, true);
     }
+    files[kind] = file;
   }
   $("result").style.display = "none";
   refresh();
@@ -272,7 +347,7 @@ $("build").addEventListener("click", async () => {
   }
 });
 
-init();
+const ready = init();
 </script>
 </body>
 </html>

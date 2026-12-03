@@ -2,6 +2,7 @@
 *.txt
 !requirements.txt
 *.csv
+*.zip
 *.xlsx
 ~$*
 
