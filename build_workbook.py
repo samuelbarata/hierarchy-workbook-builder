@@ -12,6 +12,7 @@ Output sheets
   Hierarchy Chars   real Excel pivot: hierarchy_number / hierarchy_level / hierarchy_level_name
   Hierarchy         real Excel pivot: product_id + the hierarchy level columns,
                     Count of product_id, sorted by count descending
+  prompt            static analysis prompts for an AI agent (see PROMPT_ROWS)
 
 The pivots are native Excel PivotTables (with a saved cache), so they can be
 refreshed / changed in Excel like ones made by hand.
@@ -28,7 +29,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill
+from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 # Columns holding numbers rather than text.
@@ -46,6 +47,47 @@ CT_BASE = "application/vnd.openxmlformats-officedocument.spreadsheetml."
 
 HEADER_FONT = Font(bold=True)
 HEADER_FILL = PatternFill("solid", fgColor="DDEBF7")
+
+# Static "prompt" sheet, so an AI agent given the workbook has the analysis requests with it.
+# One row per line, from B2. Prompt 1 refers to its own body as B6:B14: keep that in step.
+# Styles: "h" = prompt heading, "b" = bold, "i" = note, None = plain.
+PROMPT_SHEET_TITLE = "prompt"
+PROMPT_ROWS = [
+    ("Prompt 1", "h"),
+    ("Prompt Log - request used to create 'Duplicate IDs' and 'Duplicate Analysis'", "b"),
+    ("Reconstructed from the content of the two sheets (the original wording was not saved), then "
+     "simplified. No characteristic names are hardcoded. Copy B6:B14 into Copilot to re-run.", "i"),
+    ("Prompt (copy all rows below)", "b"),
+    # B6:B14
+    ("In product_dim, some product_ids appear more than once, so the Hierarchy pivot shows counts "
+     "above 1. Explain why, and tell me which characteristics I need to add to the pivot rows so that "
+     "every count becomes 1.", None),
+    ("", None),
+    ("Create two new sheets, without changing any existing sheet:", None),
+    ("", None),
+    ("1. Duplicate IDs - one row per duplicated product_id, showing how many rows it has, which "
+     "characteristics differ between those rows, and the fewest characteristics that separate them.", None),
+    ("", None),
+    ("2. Duplicate Analysis - the headline numbers (pivot rows with count > 1, rows involved, extra rows "
+     "to remove), a short plain-language conclusion, how much each characteristic helps, and the smallest "
+     "set of characteristics that makes every count 1 (list equivalent options if there is more than one).",
+     None),
+    ("", None),
+    ("Rules: detect the characteristics from the product_dim headers and the Characteristics sheet - do "
+     "not assume any names. Treat the hierarchy columns as already in the pivot. Mention that the numbers "
+     "are a snapshot to re-run if the data changes. Keep the formatting simple and consistent.", None),
+    # end of B6:B14
+    ("", None),
+    ("Prompt 2", "h"),
+    ("the values in column PRDC_LNG_DSC", None),
+    ("of the product sheet are a combination of some of the other column's values. the combination is the "
+     "same for all lines. tell me which columns are concatenated to create the values for", None),
+    ("PRDC_LNG_DSC", None),
+    ("----------------", None),
+    (". display the respective characteristic names from the characteristic file. there may be omissions. "
+     "if you do not find a value in a place where you would expect it based on other lines, assume it is "
+     "an omission.", None),
+]
 
 
 # --------------------------------------------------------------------------- input
@@ -345,6 +387,24 @@ def style_header(ws, row, col_from, col_to):
         cell.fill = HEADER_FILL
 
 
+def add_prompt_sheet(wb):
+    ws = wb.create_sheet(PROMPT_SHEET_TITLE)
+    ws.column_dimensions["A"].width = 3
+    ws.column_dimensions["B"].width = 120
+    fonts = {"h": Font(bold=True, size=13), "b": Font(bold=True), "i": Font(italic=True, color="5C6577")}
+    for i, (text, style) in enumerate(PROMPT_ROWS):
+        if not text:
+            continue
+        # data_type "s" keeps lines such as "----------------" as plain text.
+        cell = ws.cell(row=START_ROW + i, column=2)
+        cell.value = text
+        cell.data_type = "s"
+        cell.alignment = Alignment(wrap_text=True, vertical="top")
+        if style:
+            cell.font = fonts[style]
+    return ws
+
+
 def unique_names(names):
     seen, out = Counter(), []
     for n in names:
@@ -460,6 +520,8 @@ def build(product_dim, characteristics, output):
             wp.column_dimensions[get_column_letter(PIVOT_COL + j)].width = 22 if j else 16
         if title == "Hierarchy":
             wp.column_dimensions[get_column_letter(PIVOT_COL + len(rendered[0]) - 2)].width = 60
+
+    add_prompt_sheet(wb)
 
     wb.save(output)
     inject_pivots(output, [
