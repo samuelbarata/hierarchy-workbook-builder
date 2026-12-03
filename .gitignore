@@ -1,0 +1,12 @@
+# Input extracts and generated / example workbooks
+*.txt
+!requirements.txt
+*.csv
+*.xlsx
+~$*
+
+# Python / OS
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
