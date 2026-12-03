@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hierarchy workbook builder</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --text: #1d2330; --muted: #5c6577;
+    --line: #d9dde5; --accent: #1f6f43; --accent-hover: #185a36; --error: #b3261e;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+  main { max-width: 640px; margin: 48px auto; padding: 0 20px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  .lead { color: var(--muted); margin: 0 0 24px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 24px; margin-bottom: 16px;
+  }
+  #drop {
+    border: 2px dashed var(--line); border-radius: 8px; padding: 32px 16px;
+    text-align: center; cursor: pointer; transition: border-color .15s, background .15s;
+  }
+  #drop:hover, #drop.over { border-color: var(--accent); background: #f1f8f4; }
+  #drop strong { display: block; font-size: 17px; margin-bottom: 4px; }
+  #drop span { color: var(--muted); font-size: 14px; }
+  ul.files { list-style: none; padding: 0; margin: 16px 0 0; }
+  ul.files li {
+    display: flex; justify-content: space-between; gap: 12px;
+    padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px;
+  }
+  ul.files li:first-child { border-top: 0; }
+  .tag { color: var(--muted); white-space: nowrap; }
+  .ok { color: var(--accent); }
+  .missing { color: var(--muted); font-style: italic; }
+  button, a.button {
+    display: inline-block; font: inherit; font-weight: 600; border: 0; border-radius: 8px;
+    padding: 12px 20px; background: var(--accent); color: #fff; cursor: pointer; text-decoration: none;
+  }
+  button:hover:not(:disabled), a.button:hover { background: var(--accent-hover); }
+  button:disabled { background: #aab2bf; cursor: not-allowed; }
+  .actions { display: flex; align-items: center; gap: 16px; margin-top: 20px; flex-wrap: wrap; }
+  #status { color: var(--muted); font-size: 14px; }
+  #status.error { color: var(--error); }
+  #result { display: none; }
+  #result pre {
+    background: var(--bg); border-radius: 6px; padding: 12px; font-size: 13px;
+    white-space: pre-wrap; margin: 0 0 16px;
+  }
+  .privacy { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hierarchy workbook builder</h1>
+  <p class="lead">Turns the <em>product_dim</em> and <em>characteristics_ref</em> files into the
+    Excel workbook with the Hierarchy pivots.</p>
+
+  <section class="card">
+    <div id="drop" tabindex="0" role="button" aria-label="Choose the two files">
+      <strong>Drop both files here</strong>
+      <span>or click to choose them (the product_dim and characteristics .txt / .csv files)</span>
+    </div>
+    <input id="picker" type="file" multiple accept=".txt,.csv,text/plain" hidden>
+
+    <ul class="files">
+      <li><span>Product file (product_dim)</span><span id="f-product" class="missing">not chosen</span></li>
+      <li><span>Characteristics file</span><span id="f-chars" class="missing">not chosen</span></li>
+    </ul>
+
+    <div class="actions">
+      <button id="build" disabled>Build Excel file</button>
+      <span id="status">Loading…</span>
+    </div>
+  </section>
+
+  <section class="card" id="result">
+    <pre id="summary"></pre>
+    <a id="download" class="button" href="#">Download Excel file</a>
+  </section>
+
+  <p class="privacy">Everything runs inside this browser tab. The files are not uploaded anywhere.</p>
+</main>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const WHEELS = ["et_xmlfile-2.0.0-py3-none-any.whl", "openpyxl-3.1.5-py2.py3-none-any.whl"];
+const files = { product: null, chars: null };
+let pyodide = null;
+let downloadUrl = null;
+
+function setStatus(text, isError = false) {
+  $("status").textContent = text;
+  $("status").classList.toggle("error", isError);
+}
+
+function refresh() {
+  for (const [key, el] of [["product", "f-product"], ["chars", "f-chars"]]) {
+    const f = files[key];
+    $(el).textContent = f ? f.name : "not chosen";
+    $(el).className = f ? "ok" : "missing";
+  }
+  const ready = pyodide && files.product && files.chars;
+  $("build").disabled = !ready;
+  if (pyodide && !ready) setStatus("Choose the two files to continue.");
+  if (ready) setStatus("Ready.");
+}
+
+// Work out which file is which from its first line, not its name.
+async function addFiles(list) {
+  for (const file of list) {
+    const firstLine = (await file.slice(0, 4096).text()).split(/\r?\n/)[0].toLowerCase();
+    if (firstLine.startsWith("column_name")) files.chars = file;
+    else if (firstLine.includes("product_id")) files.product = file;
+    else {
+      refresh();
+      return setStatus(`"${file.name}" doesn't look like a product_dim or characteristics file.`, true);
+    }
+  }
+  $("result").style.display = "none";
+  refresh();
+}
+
+$("drop").addEventListener("click", () => $("picker").click());
+$("drop").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") $("picker").click(); });
+$("picker").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
+for (const ev of ["dragenter", "dragover"]) $("drop").addEventListener(ev, (e) => {
+  e.preventDefault(); $("drop").classList.add("over");
+});
+for (const ev of ["dragleave", "drop"]) $("drop").addEventListener(ev, (e) => {
+  e.preventDefault(); $("drop").classList.remove("over");
+});
+$("drop").addEventListener("drop", (e) => addFiles(e.dataTransfer.files));
+
+async function init() {
+  try {
+    setStatus("Loading (first time can take a minute)…");
+    const py = await loadPyodide();
+    // openpyxl is not bundled with Pyodide; install the wheels shipped next to this page
+    // so nothing has to come from PyPI.
+    await py.loadPackage("micropip");
+    const base = new URL(".", location.href).href;
+    py.globals.set("wheel_urls", py.toPy(WHEELS.map((w) => base + "wheels/" + w)));
+    await py.runPythonAsync("import micropip\nawait micropip.install(list(wheel_urls), deps=False)");
+    const res = await fetch("build_workbook.py", { cache: "no-cache" });
+    if (!res.ok) throw new Error("build_workbook.py: HTTP " + res.status);
+    py.FS.writeFile("/home/pyodide/build_workbook.py", await res.text());
+    py.runPython("import build_workbook");
+    pyodide = py;
+    refresh();
+  } catch (err) {
+    console.error(err);
+    setStatus("Could not load the builder. Check the internet connection and reload the page.", true);
+  }
+}
+
+async function buildWorkbook(productFile, charsFile) {
+  const FS = pyodide.FS;
+  FS.mkdirTree("/work");
+  const productPath = "/work/" + productFile.name;
+  const charsPath = "/work/" + charsFile.name;
+  FS.writeFile(productPath, new Uint8Array(await productFile.arrayBuffer()));
+  FS.writeFile(charsPath, new Uint8Array(await charsFile.arrayBuffer()));
+
+  pyodide.globals.set("args", pyodide.toPy([productPath, charsPath]));
+  const result = pyodide.runPython(`
+import json
+from build_workbook import build, BuildError, default_output_name
+name = default_output_name(args[0])
+try:
+    lines = build(args[0], args[1], "/work/" + name)
+    out = {"ok": True, "name": name, "lines": lines}
+except BuildError as e:
+    out = {"ok": False, "error": str(e)}
+json.dumps(out)
+`);
+  const out = JSON.parse(result);
+  if (out.ok) out.bytes = FS.readFile("/work/" + out.name);
+  for (const f of FS.readdir("/work")) if (f !== "." && f !== "..") FS.unlink("/work/" + f);
+  return out;
+}
+
+$("build").addEventListener("click", async () => {
+  $("build").disabled = true;
+  $("result").style.display = "none";
+  setStatus("Building…");
+  await new Promise((r) => setTimeout(r, 30)); // let the status repaint
+  try {
+    const out = await buildWorkbook(files.product, files.chars);
+    if (!out.ok) return setStatus(out.error, true);
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    downloadUrl = URL.createObjectURL(new Blob([out.bytes], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }));
+    $("download").href = downloadUrl;
+    $("download").download = out.name;
+    $("download").textContent = "Download " + out.name;
+    $("summary").textContent = out.lines.join("\n");
+    $("result").style.display = "block";
+    setStatus("Done.");
+  } catch (err) {
+    console.error(err);
+    setStatus("Something went wrong: " + (err.message || err).toString().split("\n").slice(-2).join(" "), true);
+  } finally {
+    $("build").disabled = false;
+  }
+});
+
+init();
+</script>
+</body>
+</html>

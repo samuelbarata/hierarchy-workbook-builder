@@ -353,22 +353,23 @@ def unique_names(names):
     return out
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("product_dim", help="product_dim file (pipe-delimited)")
-    ap.add_argument("characteristics", help="characteristics_ref file (pipe-delimited)")
-    ap.add_argument("-o", "--output", help="output .xlsx (default: next to product_dim file)")
-    args = ap.parse_args()
+class BuildError(Exception):
+    """Input problem that should be shown to the user as a plain message."""
 
-    p_header, p_rows = read_pipe_file(args.product_dim)
-    c_header, c_rows = read_pipe_file(args.characteristics)
-    output = Path(args.output) if args.output else (
-        Path(args.product_dim).with_name(Path(args.product_dim).stem.replace("_product_dim", "") + ".xlsx"))
+
+def default_output_name(product_dim):
+    return Path(product_dim).stem.replace("_product_dim", "") + ".xlsx"
+
+
+def build(product_dim, characteristics, output):
+    """Build the workbook at `output`. Returns summary lines; raises BuildError on bad input."""
+    p_header, p_rows = read_pipe_file(product_dim)
+    c_header, c_rows = read_pipe_file(characteristics)
 
     n_cols = len(p_header)
     bad = [i for i, r in enumerate(p_rows, start=2) if len(r) != n_cols]
     if bad:
-        sys.exit(f"product_dim: {len(bad)} row(s) do not have {n_cols} columns (first: line {bad[0]})")
+        raise BuildError(f"product_dim: {len(bad)} row(s) do not have {n_cols} columns (first: line {bad[0]})")
     records = [[convert(p_header[i], v) for i, v in enumerate(r)] for r in p_rows]
 
     char_map = {r[0]: r[2] for r in c_rows if len(r) >= 3}
@@ -421,7 +422,7 @@ def main():
     idx = {h: i for i, h in enumerate(p_header)}
     for need in ("product_id", "hierarchy_number", "hierarchy_level", "hierarchy_level_name"):
         if need not in idx:
-            sys.exit(f"product_dim is missing column '{need}'")
+            raise BuildError(f"product_dim is missing column '{need}'")
 
     # Hierarchy level columns: hierarchy_level_name per level, matched to a column by name.
     level_names = {}
@@ -434,7 +435,7 @@ def main():
         nm = level_names[lvl]
         matches = [i for i, n in enumerate(readable) if n == nm]
         if not matches:
-            sys.exit(f"No product_dim column whose characteristic name is '{nm}' (level {lvl})")
+            raise BuildError(f"No product_dim column whose characteristic name is '{nm}' (level {lvl})")
         level_cols.append(matches[0])
 
     # Pivot 1: Hierarchy Chars (raw headers, row 2)
@@ -467,10 +468,29 @@ def main():
     ])
 
     dup = sum(1 for row in rend2[1:-1] if isinstance(row[-1], int) and row[-1] > 1)
+    return [
+        f"product_dim: {len(records)} rows x {n_cols} columns",
+        "Hierarchy levels: " + ", ".join(f"{l}={level_names[l]}" for l in sorted(level_names, key=sort_key)),
+        f"Hierarchy pivot: {len(rend2) - 2} rows, {dup} with count > 1",
+    ]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("product_dim", help="product_dim file (pipe-delimited)")
+    ap.add_argument("characteristics", help="characteristics_ref file (pipe-delimited)")
+    ap.add_argument("-o", "--output", help="output .xlsx (default: next to product_dim file)")
+    args = ap.parse_args()
+
+    output = Path(args.output) if args.output else Path(args.product_dim).with_name(
+        default_output_name(args.product_dim))
+    try:
+        summary = build(args.product_dim, args.characteristics, output)
+    except BuildError as e:
+        sys.exit(str(e))
     print(f"Wrote {output}")
-    print(f"  product_dim: {len(records)} rows x {n_cols} columns")
-    print(f"  Hierarchy levels: " + ", ".join(f"{l}={level_names[l]}" for l in sorted(level_names, key=sort_key)))
-    print(f"  Hierarchy pivot: {len(rend2) - 2} rows, {dup} with count > 1")
+    for line in summary:
+        print("  " + line)
 
 
 if __name__ == "__main__":
