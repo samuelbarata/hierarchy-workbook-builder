@@ -49,34 +49,24 @@ HEADER_FONT = Font(bold=True)
 HEADER_FILL = PatternFill("solid", fgColor="DDEBF7")
 
 # Static "prompt" sheet, so an AI agent given the workbook has the analysis requests with it.
-# One row per line, from B2. Prompt 1 refers to its own body as B6:B14: keep that in step.
+# One row per line, from B2.
 # Styles: "h" = prompt heading, "b" = bold, "i" = note, None = plain.
 PROMPT_SHEET_TITLE = "prompt"
 PROMPT_ROWS = [
     ("Prompt 1", "h"),
-    ("Prompt Log - request used to create 'Duplicate IDs' and 'Duplicate Analysis'", "b"),
-    ("Reconstructed from the content of the two sheets (the original wording was not saved), then "
-     "simplified. No characteristic names are hardcoded. Copy B6:B14 into Copilot to re-run.", "i"),
-    ("Prompt (copy all rows below)", "b"),
-    # B6:B14
-    ("In product_dim, some product_ids appear more than once, so the Hierarchy pivot shows counts "
-     "above 1. Explain why, and tell me which characteristics I need to add to the pivot rows so that "
-     "every count becomes 1.", None),
-    ("", None),
-    ("Create two new sheets, without changing any existing sheet:", None),
-    ("", None),
-    ("1. Duplicate IDs - one row per duplicated product_id, showing how many rows it has, which "
-     "characteristics differ between those rows, and the fewest characteristics that separate them.", None),
-    ("", None),
-    ("2. Duplicate Analysis - the headline numbers (pivot rows with count > 1, rows involved, extra rows "
-     "to remove), a short plain-language conclusion, how much each characteristic helps, and the smallest "
-     "set of characteristics that makes every count 1 (list equivalent options if there is more than one).",
-     None),
-    ("", None),
-    ("Rules: detect the characteristics from the product_dim headers and the Characteristics sheet - do "
-     "not assume any names. Treat the hierarchy columns as already in the pivot. Mention that the numbers "
-     "are a snapshot to re-run if the data changes. Keep the formatting simple and consistent.", None),
-    # end of B6:B14
+    ("Analyse the data in product_dim to identify duplicate product_id values and explain why they are "
+     "duplicated.", None),
+    ("Identify which characteristics differ between the duplicated products and which ones would need to "
+     "be added to the Hierarchy pivot to make every count equal to 1.", None),
+    ("Create two new sheets:", None),
+    ("Duplicate IDs: show each duplicated product_id, how many times it appears, which characteristics "
+     "differ and the minimum characteristics needed to distinguish the products.", None),
+    ("Duplicate Analysis: provide a summary of the duplicates, explain which characteristics contribute "
+     "most to resolving them and identify the smallest combination of characteristics needed to eliminate "
+     "all duplicates. Show alternative combinations if possible.", None),
+    ("Make the analysis clear and easy to understand, with summary figures, explanations and conditional "
+     "formatting with data bars where useful.", None),
+    ("Do not change the existing sheets.", None),
     ("", None),
     ("Prompt 2", "h"),
     ("the values in column PRDC_LNG_DSC", None),
