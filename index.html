@@ -52,6 +52,13 @@
     white-space: pre-wrap; margin: 0 0 16px;
   }
   .privacy { color: var(--muted); font-size: 13px; }
+  #diag { display: none; border-color: #e8b4b0; background: #fdf3f2; }
+  #diag h2 { font-size: 16px; margin: 0 0 8px; color: var(--error); }
+  #diag p { margin: 0 0 12px; font-size: 14px; }
+  #diag pre {
+    background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 12px;
+    font-size: 12px; white-space: pre-wrap; word-break: break-word; margin: 0;
+  }
 </style>
 </head>
 <body>
@@ -83,10 +90,16 @@
     <a id="download" class="button" href="#">Download Excel file</a>
   </section>
 
+  <section class="card" id="diag">
+    <h2>The builder could not start</h2>
+    <p id="diag-hint"></p>
+    <pre id="diag-details"></pre>
+  </section>
+
   <p class="privacy">Everything runs inside this browser tab. The files are not uploaded anywhere.</p>
 </main>
 
-<script src="https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.js"></script>
+<script src="pyodide/pyodide.js" onerror="window.pyodideScriptFailed = true"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const WHEELS = ["et_xmlfile-2.0.0-py3-none-any.whl", "openpyxl-3.1.5-py2.py3-none-any.whl"];
@@ -137,25 +150,73 @@ for (const ev of ["dragleave", "drop"]) $("drop").addEventListener(ev, (e) => {
 });
 $("drop").addEventListener("drop", (e) => addFiles(e.dataTransfer.files));
 
+// Each loading step is named so a failure says exactly what was blocked.
+// Everything is served from this same site: nothing comes from a CDN or PyPI.
+async function fetchOk(url) {
+  const res = await fetch(url, { cache: "no-cache" });
+  if (!res.ok) throw new Error(`${url} returned HTTP ${res.status} ${res.statusText}`);
+  return res;
+}
+
+const HINTS = {
+  webassembly: "This browser has WebAssembly turned off, which the builder needs. On work laptops this is " +
+    "usually Edge's \"enhanced security\" mode. In Edge: click the lock icon left of the address, then turn " +
+    "off \"Enhance security for this site\" and reload. If that option is locked, IT has to allow this site.",
+  download: "A file the builder needs could not be downloaded. The work network or proxy is probably " +
+    "blocking it (see the file name below). IT can allow this site, or try on a different network.",
+  start: "Python could not start in this browser. Please send the details below.",
+  setup: "Python started, but setting up the builder failed. Please send the details below.",
+};
+
+function showDiagnostics(step, err) {
+  console.error(err);
+  setStatus("Could not load the builder. See the details below.", true);
+  $("diag-hint").textContent = HINTS[step] || HINTS.setup;
+  $("diag-details").textContent = [
+    "Step failed: " + step,
+    "Error: " + ((err && (err.message || err.toString())) || err),
+    "Page: " + location.href,
+    "Browser: " + navigator.userAgent,
+    "Time: " + new Date().toISOString(),
+  ].join("\n");
+  $("diag").style.display = "block";
+}
+
 async function init() {
+  setStatus("Loading (first time can take a minute)…");
+  let step = "webassembly";
   try {
-    setStatus("Loading (first time can take a minute)…");
-    const py = await loadPyodide();
-    // openpyxl is not bundled with Pyodide; install the wheels shipped next to this page
-    // so nothing has to come from PyPI.
-    await py.loadPackage("micropip");
-    const base = new URL(".", location.href).href;
-    py.globals.set("wheel_urls", py.toPy(WHEELS.map((w) => base + "wheels/" + w)));
-    await py.runPythonAsync("import micropip\nawait micropip.install(list(wheel_urls), deps=False)");
-    const res = await fetch("build_workbook.py", { cache: "no-cache" });
-    if (!res.ok) throw new Error("build_workbook.py: HTTP " + res.status);
-    py.FS.writeFile("/home/pyodide/build_workbook.py", await res.text());
+    if (typeof WebAssembly !== "object") throw new Error("WebAssembly is not available");
+
+    step = "download";
+    if (window.pyodideScriptFailed || typeof loadPyodide !== "function")
+      throw new Error("pyodide/pyodide.js could not be loaded");
+    // Probe the big runtime files first so a blocked download is reported by name.
+    for (const f of ["pyodide/pyodide.asm.wasm", "pyodide/python_stdlib.zip"])
+      await fetchOk(f).then((r) => r.body && r.body.cancel());
+    const wheels = await Promise.all(WHEELS.map(async (w) =>
+      [w, new Uint8Array(await (await fetchOk("wheels/" + w)).arrayBuffer())]));
+    const script = await (await fetchOk("build_workbook.py")).text();
+
+    step = "start";
+    const py = await loadPyodide({ indexURL: new URL("pyodide/", location.href).href });
+
+    step = "setup";
+    // The wheels are pure Python: unpacking them into site-packages is all "installing" takes.
+    py.FS.mkdirTree("/tmp/wheels");
+    for (const [name, bytes] of wheels) py.FS.writeFile("/tmp/wheels/" + name, bytes);
+    py.runPython(`
+import os, site, zipfile
+target = site.getsitepackages()[0]
+for name in os.listdir("/tmp/wheels"):
+    zipfile.ZipFile("/tmp/wheels/" + name).extractall(target)
+`);
+    py.FS.writeFile("/home/pyodide/build_workbook.py", script);
     py.runPython("import build_workbook");
     pyodide = py;
     refresh();
   } catch (err) {
-    console.error(err);
-    setStatus("Could not load the builder. Check the internet connection and reload the page.", true);
+    showDiagnostics(step, err);
   }
 }
 
