@@ -158,7 +158,11 @@ function computeJobs() {
   };
   for (const src of new Set(jobs.map((j) => j.source))) pairUp(jobs.filter((j) => j.source === src));
   pairUp(jobs);
-  return jobs.map((j) => ({ ...j, complete: !!(j.product && j.chars) }));
+  jobs = jobs.map((j) => ({ ...j, complete: !!(j.product && j.chars) }));
+  // An export zip can hold other files that look like one of the two (e.g. another reference
+  // file starting with "column_name"). Once a zip has a complete set, its leftovers are not sets.
+  const zipsWithSet = new Set(jobs.filter((j) => j.complete && j.source).map((j) => j.source));
+  return jobs.filter((j) => j.complete || !zipsWithSet.has(j.source));
 }
 
 function refresh() {
@@ -271,7 +275,9 @@ with zipfile.ZipFile("/zip/in.zip") as z:
   }
 }
 
-async function addFiles(list) {
+async function addFiles(fileList) {
+  // Copy first: the picker's FileList is emptied when the input is reset right after this call.
+  const list = Array.from(fileList);
   const problems = [];
   const add = (file, kind, source) => {
     const key = nameKey(file.name);
